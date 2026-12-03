@@ -1,6 +1,3 @@
-
-# AGENTS.md
-
 ## 1. Project Overview
 - Understand the project before making changes.
 - This project focuses on multilingual text processing,
