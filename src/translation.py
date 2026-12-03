@@ -140,6 +140,67 @@ def translate_batch(tokenizer, model, device, texts, source_lang: str) -> list[s
     return tokenizer.batch_decode(output, skip_special_tokens=True)
 
 
+def _source_row_keys(dataframe: pd.DataFrame, source_columns: list[str]) -> pd.Series:
+    """Create stable keys for matching source rows, including duplicate comments."""
+    normalized = dataframe.loc[:, source_columns].copy()
+    for column in source_columns:
+        normalized[column] = normalized[column].astype("string").fillna("<NA>")
+
+    row_hash = pd.util.hash_pandas_object(normalized, index=False).astype("string")
+    occurrence = row_hash.groupby(row_hash, dropna=False).cumcount().astype("string")
+    return row_hash + ":" + occurrence
+
+
+def synchronize_checkpoint(
+    source_comments: pd.DataFrame,
+    checkpoint_comments: pd.DataFrame,
+) -> pd.DataFrame:
+    """Restore missing source rows while preserving saved translation progress.
+
+    The source CSV is authoritative for rows and ordering.  Checkpoint-only
+    metadata (translation status and translated text) is joined back by a key
+    built from all source columns plus an occurrence number.  This deliberately
+    preserves duplicate comments instead of dropping them by ``comment_id``.
+    """
+    source_columns = list(source_comments.columns)
+    missing_columns = set(source_columns).difference(checkpoint_comments.columns)
+    if missing_columns:
+        raise ValueError(
+            "Checkpoint is incompatible with the source CSV; missing columns: "
+            f"{sorted(missing_columns)}"
+        )
+
+    source = source_comments.copy()
+    checkpoint = checkpoint_comments.copy()
+    source["_source_row_key"] = _source_row_keys(source, source_columns)
+    checkpoint["_source_row_key"] = _source_row_keys(checkpoint, source_columns)
+
+    if checkpoint["_source_row_key"].duplicated().any():
+        raise ValueError("Checkpoint has duplicate source-row keys.")
+
+    progress_columns = [
+        column for column in checkpoint.columns
+        if column not in source_columns and column != "_source_row_key"
+    ]
+    synchronized = source.merge(
+        checkpoint[["_source_row_key", *progress_columns]],
+        on="_source_row_key",
+        how="left",
+        sort=False,
+        validate="one_to_one",
+    )
+    synchronized.drop(columns="_source_row_key", inplace=True)
+
+    restored_rows = len(synchronized) - len(checkpoint)
+    if restored_rows > 0:
+        print(f"Checkpoint synchronized: restored {restored_rows} source rows.")
+    elif len(checkpoint) > len(synchronized):
+        print("Checkpoint contains rows no longer present in the source; they were ignored.")
+    else:
+        print("Checkpoint already matches the source row count.")
+    return synchronized
+
+
 def main(check_only: bool = False) -> None:
     dataset_path = find_data_file("youtube_comments.csv")
     flores_path = find_data_file("flores101_dataset.tar.gz")
@@ -153,17 +214,19 @@ def main(check_only: bool = False) -> None:
         print("Preflight complete: no model was downloaded and no CSV was changed.")
         return
 
+    source_comments = pd.read_csv(dataset_path, low_memory=False)
+    missing = {"comment_text", "language"}.difference(source_comments.columns)
+    if missing:
+        raise ValueError(f"Source CSV is missing required columns: {sorted(missing)}")
+
     tokenizer, model, device = load_m2m100(hf_token)
     if checkpoint_path.exists():
-        comments = pd.read_csv(checkpoint_path)
-        print("Existing checkpoint loaded.")
+        checkpoint_comments = pd.read_csv(checkpoint_path, low_memory=False)
+        comments = synchronize_checkpoint(source_comments, checkpoint_comments)
+        print("Existing checkpoint loaded and synchronized with the source CSV.")
     else:
-        comments = pd.read_csv(dataset_path)
+        comments = source_comments
         print(f"Dataset loaded: {len(comments)} rows")
-
-    missing = {"comment_text", "language"}.difference(comments.columns)
-    if missing:
-        raise ValueError(f"CSV is missing required columns: {sorted(missing)}")
 
     comments["language_normalized"] = comments["language"].astype(
         "string").str.strip().str.lower()
@@ -198,6 +261,9 @@ def main(check_only: bool = False) -> None:
     comments.loc[valid_text & ~comments["is_supported"],
                  "translation_status"] = "unsupported"
 
+    # Persist restored/new rows even when none requires model translation.
+    comments.to_csv(checkpoint_path, index=False, encoding="utf-8-sig")
+
     todo = (
         valid_text & comments["is_supported"] & ~comments["m2m_code"].eq(
             TARGET_LANG)
@@ -218,8 +284,6 @@ def main(check_only: bool = False) -> None:
                 print(f"Translation error for {source_lang}: {error}")
                 comments.loc[batch_indices, "translation_status"] = "failed"
             comments.to_csv(checkpoint_path, index=False, encoding="utf-8-sig")
-
-    temp_path = checkpoint_path.with_suffix(".tmp")
 
     comments.to_csv(output_path, index=False, encoding="utf-8-sig")
     print("\nTranslation summary:")
