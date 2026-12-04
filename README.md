@@ -1,47 +1,54 @@
 # Multilingual YouTube Comment Analysis
 
-A Python project for exploring YouTube comments and preparing multilingual text for downstream sentiment, toxicity, and spam analysis. The repository includes a first-pass machine-translation pipeline, a second-pass language-detection/refinement pipeline, a merge utility, and an exploratory Jupyter notebook.
+A Python project for exploring multilingual YouTube comments and preparing English-translated text for downstream sentiment, toxicity, and spam analysis. The repository contains the original datasets, translation checkpoints and outputs, language-detection/refinement scripts, a merge utility, and an exploratory notebook.
 
 ## Repository structure
 
+The repository currently uses a directory literally named `data,` (with a comma). There is **no `data/` directory**.
+
 ```text
 textproject/
-├── data/
-│   ├── first_translation/
-│   │   ├── checkpoints/
-│   │   └── translated/
-│   └── refined/
-│       ├── processing/
-│       ├── refined.csv
-│       └── manual_reviews/
+├── data,/
+│   ├── cyberbullying.csv
+│   ├── youtube_comments.csv
+│   ├── last_result/
+│   │   └── youtube_finished.csv
+│   └── processed/
+│       ├── flores101_dataset.tar.gz
+│       ├── second_translation.csv
+│       ├── second_translation_checkpoint.csv
+│       ├── second_translation_errors.log
+│       ├── second_translation_lid_checkpoint.csv
+│       ├── second_translation_lid_checkpoint.json
+│       ├── youtube_comments_checkpoint.csv
+│       └── youtube_comments_translated.csv
 ├── notebook/
 │   └── text_analysis.ipynb
 ├── src/
+│   ├── merge.py
 │   ├── translation.py
-│   ├── translation_second.py
-│   └── merge.py
+│   └── translation_second.py
+├── huggingface.md
 ├── requirements.txt
 └── README.md
 ```
 
-The `data/` directory is intended for local datasets and generated translation files. Large datasets, model caches, checkpoints, logs, and manual-review files should not be committed unless there is a specific reason to share them.
-
-> **Important — current path behavior:** the translation scripts currently locate their input CSV files directly inside `data/` (or the legacy `data,/` directory), and write their outputs beside those inputs. They do not yet resolve the nested `first_translation/` and `refined/` folders shown above automatically. Until the scripts are updated to use the nested layout, place the active input files directly in `data/`. Do not assume that moving files into the subfolders alone will keep the commands working.
+This tree reflects the files and folders currently present on the repository's `main` branch. Generated files may change as translation and refinement work continues.
 
 ## Project workflow
 
 ### 1. First-pass translation
 
-`src/translation.py` translates comments to English using `facebook/m2m100_418M`. It validates language labels against the supplied FLORES-101 archive, handles already-English comments, and saves progress to a checkpoint so interrupted work can be resumed.
+The first-pass script is `src/translation.py`. It uses `facebook/m2m100_418M` to translate YouTube comments into English, validates language labels against FLORES-101, handles already-English comments, and saves progress to a checkpoint.
 
-Required input files:
+Expected input filenames:
 
 - `youtube_comments.csv`
 - `flores101_dataset.tar.gz`
 
-The source CSV must include at least `comment_text` and `language`.
+The source CSV must contain `comment_text` and `language`.
 
-Run a preflight check:
+Run the preflight check:
 
 ```bash
 python src/translation.py --check-only
@@ -53,30 +60,35 @@ Run the translation:
 python src/translation.py
 ```
 
-Generated files (in the same directory as the input CSV):
+Expected outputs:
 
 - `youtube_comments_checkpoint.csv` — resumable first-pass progress.
-- `youtube_comments_translated.csv` — first-pass output, including translation metadata and status columns.
-
-The script synchronizes an existing checkpoint against the source rows before resuming. Keep the original source CSV unchanged while a run is in progress.
+- `youtube_comments_translated.csv` — first-pass output with translation and status columns.
 
 ### 2. Second-pass detection and refinement
 
-`src/translation_second.py` examines the first-pass output for comments that may still contain untranslated, romanized, or mixed-language text. It uses MixLID and Indic Chat language-identification models, then routes detected rows to the configured translation backend. The default non-Indic backend is NLLB-200.
+The second-pass script is `src/translation_second.py`. It examines the first-pass result for comments that may still contain untranslated, romanized, or mixed-language text.
 
-Check that the required model files are already available locally:
+It uses:
+
+- MixLID for multilingual token-level language identification.
+- Indic Chat LID models for additional language identification.
+- Indic Chat MT for supported Indic-language translation.
+- NLLB-200 by default for other supported languages, with M2M100 available as an alternative backend.
+
+Run a preflight check:
 
 ```bash
 python src/translation_second.py --check-only
 ```
 
-Run detection only (optional sample):
+Run detection only:
 
 ```bash
 python src/translation_second.py --detect-only --sample-size 200
 ```
 
-Run the complete second pass:
+Run the second-pass translation:
 
 ```bash
 python src/translation_second.py
@@ -84,79 +96,86 @@ python src/translation_second.py
 
 Useful options:
 
-- `--sample-size N` — process only the first N input rows for a test run.
+- `--sample-size N` — process only the first N rows for a test run.
 - `--batch-size N` — set the generation mini-batch size.
 - `--num-beams N` — set the decoding beam count.
-- `--non-indic-backend nllb|m2m100` — choose the non-Indic translation backend.
-- `--local-files-only` — require model files to be present in the local Hugging Face cache.
+- `--non-indic-backend nllb|m2m100` — select the non-Indic translation backend.
+- `--local-files-only` — load models only from the local Hugging Face cache.
 
-Generated files (beside `youtube_comments_translated.csv`):
+Expected outputs:
 
-- `second_translation_lid_checkpoint.csv` and its JSON manifest — cached language-identification progress.
-- `second_translation_checkpoint.csv` — resumable second-pass translation progress.
-- `second_translation.csv` — completed second-pass result.
-- `second_translation_errors.log` — processing and translation errors.
+- `second_translation_lid_checkpoint.csv` and `second_translation_lid_checkpoint.json` — language-identification checkpoint and manifest.
+- `second_translation_checkpoint.csv` — resumable second-pass translation checkpoint.
+- `second_translation.csv` — second-pass results.
+- `second_translation_errors.log` — processing and translation error log.
 
-A sample run uses filenames with the `_sampleN` suffix. Do not use sample outputs as full-dataset inputs to the final merge.
+### 3. Merge the translation results
 
-### 3. Merge the translation passes
+The merge utility is `src/merge.py`. It combines the first- and second-pass outputs after validating row alignment.
 
-`src/merge.py` validates row alignment and combines the first- and second-pass outputs. It preserves the source dataset's column order and metadata, replacing `comment_text` with `comment_text_translated`. A valid second-pass translation takes priority, followed by the first-pass translation; the original comment is used as a fallback when no usable translation exists.
+Translation priority:
 
-Check inputs without writing an output:
+1. A valid second-pass translation.
+2. The first-pass translation when the second pass has no usable result.
+3. The original comment text as a fallback.
+
+The output retains the source dataset's column order and metadata. The original `comment_text` column is renamed to `comment_text_translated`.
+
+Validate the inputs without writing a file:
 
 ```bash
 python src/merge.py --check-only
 ```
 
-Create the merged dataset:
+Create the merged output:
 
 ```bash
 python src/merge.py
 ```
 
-By default, the output is `youtube_finished.csv`. To choose another filename:
+The default output filename is `youtube_finished.csv`. A different filename can be supplied:
 
 ```bash
 python src/merge.py --output my_finished_dataset.csv
 ```
 
-The merge expects these files in the active data directory:
+The merge requires:
 
-- `youtube_comments.csv` — authoritative source schema and row order.
-- `youtube_comments_translated.csv` — first-pass result.
-- `second_translation.csv` — second-pass result.
+- `youtube_comments.csv` — original source data and schema.
+- `youtube_comments_translated.csv` — first-pass output.
+- `second_translation.csv` — second-pass output.
 
-The merge validates `source_row_index`, `comment_id`, and `comment_text` before applying second-pass translations. A mismatch stops the merge rather than silently joining unrelated rows.
+Before merging, the script checks `source_row_index`, `comment_id`, and `comment_text` to prevent translations from being applied to the wrong source rows.
+
+## Important: current data-path configuration
+
+The directory shown in this repository is named `data,`, not `data/`.
+
+At present, `src/translation.py` defines `find_data_file()` to search only these locations:
+
+- `data/<filename>`
+- `data,/<filename>`
+
+It does not search inside `data,/processed/` or `data,/last_result/`.
+
+Consequently, although the repository currently stores the FLORES archive and several generated CSV files inside `data,/processed/`, the scripts will not automatically discover those nested files by filename. The first-pass script also expects the FLORES archive to be discoverable by `find_data_file()`. The second-pass and merge scripts use the same helper to locate their inputs.
+
+**Do not assume that the scripts can run against the current nested layout without adjusting their path resolution or placing the required inputs in a searched location.** The directory tree above documents the actual repository; it does not imply that every script's file lookup has already been adapted to it.
 
 ## Analysis notebook
 
-Open `notebook/text_analysis.ipynb` in Jupyter or VS Code.
+The notebook is `notebook/text_analysis.ipynb`. It currently reads `cyberbullying.csv` and `youtube_comments.csv` by filename. Run it with the repository root as the working directory and ensure the notebook's paths point to the actual files under `data,/`.
 
-Start Jupyter from the repository root:
-
-```bash
-jupyter notebook
-```
-
-The notebook currently loads `cyberbullying.csv` and `youtube_comments.csv` by filename. Make sure its working directory and dataset paths match where the files are stored. If the datasets are in `data/`, update the notebook paths to include that directory, for example:
+For example:
 
 ```python
 import pandas as pd
 
-cyberbullying = pd.read_csv("data/cyberbullying.csv")
-youtube_comments = pd.read_csv("data/youtube_comments.csv")
+cyberbullying = pd.read_csv("data,/cyberbullying.csv")
+youtube_comments = pd.read_csv("data,/youtube_comments.csv")
 ```
 
 ## Setup
-
-### Requirements
-
-- Git
-- Python version compatible with the pinned packages in `requirements.txt`
-- Visual Studio Code or another Python IDE
-- Jupyter support for running the notebook
-- Internet access for downloading Hugging Face models (unless all required models are already cached)
 
 Clone the repository:
 
@@ -165,7 +184,7 @@ git clone https://github.com/stagesoflife1903-cmd/textproject.git
 cd textproject
 ```
 
-Create and activate a virtual environment.
+Create a virtual environment.
 
 **Windows — Git Bash**
 
@@ -181,16 +200,18 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-Install dependencies:
+Install the dependencies:
 
 ```bash
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-## Hugging Face access
+Use a Python version compatible with the packages listed in `requirements.txt`.
 
-The scripts use models hosted on Hugging Face. Most public model downloads do not require a token. Configure a read token only if Hugging Face reports that authentication or access approval is required.
+## Hugging Face authentication
+
+The project downloads models from Hugging Face. Public models generally do not require a token. If a model or download requires authentication, create a Hugging Face read token and set it as an environment variable.
 
 **Git Bash**
 
@@ -204,31 +225,23 @@ export HF_TOKEN="your_read_token"
 $env:HF_TOKEN = "your_read_token"
 ```
 
-Never hard-code a token in source files or commit it to the repository.
+Do not hard-code tokens or commit credentials to GitHub. See [huggingface.md](huggingface.md) for the repository's additional Hugging Face notes.
 
-## Data and Git hygiene
+## Data and version control
 
-Keep the following out of Git unless intentionally publishing a small, permitted sample:
+The `data,/` directory contains source data and generated processing artifacts. Check file sizes and licensing before committing or sharing datasets. Avoid committing credentials, local model caches, virtual environments, and unnecessary temporary files.
 
-- Raw or processed datasets, especially large CSV files.
-- Translation checkpoints and intermediate outputs.
-- Model caches and virtual environments.
-- Logs, temporary files, and manual-review working files.
-- API tokens, credentials, and other secrets.
-
-GitHub blocks individual files larger than 100 MB. Use an appropriate external storage location or Git LFS when sharing large files is necessary.
-
-Check what will be committed:
+Review changes before committing:
 
 ```bash
 git status
 git diff --stat
 ```
 
-Stage only the files that should be version-controlled:
+Example commit workflow:
 
 ```bash
-git add README.md src/ notebook/ requirements.txt
+git add README.md src/ notebook/ requirements.txt huggingface.md
 git commit -m "Update project documentation"
 git pull --rebase origin main
 git push origin main
@@ -236,7 +249,7 @@ git push origin main
 
 ## Notes
 
-- Run commands from the repository root unless stated otherwise.
-- Preserve the original `youtube_comments.csv`; it is the source of truth for row order and metadata.
-- Keep checkpoint files until the corresponding processing stage has completed and its output has been validated.
-- The second pass is a refinement step, not a guarantee that every comment is perfectly translated. Review ambiguous, romanized, code-switched, or low-confidence text before using the data for downstream modeling.
+- Run project commands from the repository root.
+- Keep `data,/youtube_comments.csv` unchanged as the original source dataset.
+- Retain checkpoints until the corresponding stage has completed and its output has been validated.
+- A completed model translation is not necessarily a perfect translation. Review ambiguous, romanized, code-switched, or otherwise uncertain comments before downstream analysis.
