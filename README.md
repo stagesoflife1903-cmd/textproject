@@ -1,213 +1,242 @@
-# Text Project
+# Multilingual YouTube Comment Analysis
 
-A Python-based project for YouTube comment analysis, multilingual comment translation, and cyberbullying-related data exploration.
+A Python project for exploring YouTube comments and preparing multilingual text for downstream sentiment, toxicity, and spam analysis. The repository includes a first-pass machine-translation pipeline, a second-pass language-detection/refinement pipeline, a merge utility, and an exploratory Jupyter notebook.
 
-## 1. Repository Structure
+## Repository structure
 
 ```text
 textproject/
 ├── data/
+│   ├── first_translation/
+│   │   ├── checkpoints/
+│   │   └── translated/
+│   └── refined/
+│       ├── processing/
+│       ├── refined.csv
+│       └── manual_reviews/
 ├── notebook/
 │   └── text_analysis.ipynb
 ├── src/
-│   └── translation.py
+│   ├── translation.py
+│   ├── translation_second.py
+│   └── merge.py
 ├── requirements.txt
 └── README.md
 ```
 
-The translation script searches for input files in `data/` or the existing `data,/` directory. Keep the original filenames unchanged unless you also update the Python script.
+The `data/` directory is intended for local datasets and generated translation files. Large datasets, model caches, checkpoints, logs, and manual-review files should not be committed unless there is a specific reason to share them.
 
-## 2. Install Required Software
+> **Important — current path behavior:** the translation scripts currently locate their input CSV files directly inside `data/` (or the legacy `data,/` directory), and write their outputs beside those inputs. They do not yet resolve the nested `first_translation/` and `refined/` folders shown above automatically. Until the scripts are updated to use the nested layout, place the active input files directly in `data/`. Do not assume that moving files into the subfolders alone will keep the commands working.
 
-Install:
-- [Git](https://git-scm.com/downloads)
-- [Python](https://www.python.org/downloads/) (version 3.14.7)
-- [Visual Studio Code](https://code.visualstudio.com/)
-- VS Code extensions: Python and Jupyter
+## Project workflow
 
-## 3. Clone the Repository
+### 1. First-pass translation
 
-Open Git Bash:
+`src/translation.py` translates comments to English using `facebook/m2m100_418M`. It validates language labels against the supplied FLORES-101 archive, handles already-English comments, and saves progress to a checkpoint so interrupted work can be resumed.
+
+Required input files:
+
+- `youtube_comments.csv`
+- `flores101_dataset.tar.gz`
+
+The source CSV must include at least `comment_text` and `language`.
+
+Run a preflight check:
+
+```bash
+python src/translation.py --check-only
+```
+
+Run the translation:
+
+```bash
+python src/translation.py
+```
+
+Generated files (in the same directory as the input CSV):
+
+- `youtube_comments_checkpoint.csv` — resumable first-pass progress.
+- `youtube_comments_translated.csv` — first-pass output, including translation metadata and status columns.
+
+The script synchronizes an existing checkpoint against the source rows before resuming. Keep the original source CSV unchanged while a run is in progress.
+
+### 2. Second-pass detection and refinement
+
+`src/translation_second.py` examines the first-pass output for comments that may still contain untranslated, romanized, or mixed-language text. It uses MixLID and Indic Chat language-identification models, then routes detected rows to the configured translation backend. The default non-Indic backend is NLLB-200.
+
+Check that the required model files are already available locally:
+
+```bash
+python src/translation_second.py --check-only
+```
+
+Run detection only (optional sample):
+
+```bash
+python src/translation_second.py --detect-only --sample-size 200
+```
+
+Run the complete second pass:
+
+```bash
+python src/translation_second.py
+```
+
+Useful options:
+
+- `--sample-size N` — process only the first N input rows for a test run.
+- `--batch-size N` — set the generation mini-batch size.
+- `--num-beams N` — set the decoding beam count.
+- `--non-indic-backend nllb|m2m100` — choose the non-Indic translation backend.
+- `--local-files-only` — require model files to be present in the local Hugging Face cache.
+
+Generated files (beside `youtube_comments_translated.csv`):
+
+- `second_translation_lid_checkpoint.csv` and its JSON manifest — cached language-identification progress.
+- `second_translation_checkpoint.csv` — resumable second-pass translation progress.
+- `second_translation.csv` — completed second-pass result.
+- `second_translation_errors.log` — processing and translation errors.
+
+A sample run uses filenames with the `_sampleN` suffix. Do not use sample outputs as full-dataset inputs to the final merge.
+
+### 3. Merge the translation passes
+
+`src/merge.py` validates row alignment and combines the first- and second-pass outputs. It preserves the source dataset's column order and metadata, replacing `comment_text` with `comment_text_translated`. A valid second-pass translation takes priority, followed by the first-pass translation; the original comment is used as a fallback when no usable translation exists.
+
+Check inputs without writing an output:
+
+```bash
+python src/merge.py --check-only
+```
+
+Create the merged dataset:
+
+```bash
+python src/merge.py
+```
+
+By default, the output is `youtube_finished.csv`. To choose another filename:
+
+```bash
+python src/merge.py --output my_finished_dataset.csv
+```
+
+The merge expects these files in the active data directory:
+
+- `youtube_comments.csv` — authoritative source schema and row order.
+- `youtube_comments_translated.csv` — first-pass result.
+- `second_translation.csv` — second-pass result.
+
+The merge validates `source_row_index`, `comment_id`, and `comment_text` before applying second-pass translations. A mismatch stops the merge rather than silently joining unrelated rows.
+
+## Analysis notebook
+
+Open `notebook/text_analysis.ipynb` in Jupyter or VS Code.
+
+Start Jupyter from the repository root:
+
+```bash
+jupyter notebook
+```
+
+The notebook currently loads `cyberbullying.csv` and `youtube_comments.csv` by filename. Make sure its working directory and dataset paths match where the files are stored. If the datasets are in `data/`, update the notebook paths to include that directory, for example:
+
+```python
+import pandas as pd
+
+cyberbullying = pd.read_csv("data/cyberbullying.csv")
+youtube_comments = pd.read_csv("data/youtube_comments.csv")
+```
+
+## Setup
+
+### Requirements
+
+- Git
+- Python version compatible with the pinned packages in `requirements.txt`
+- Visual Studio Code or another Python IDE
+- Jupyter support for running the notebook
+- Internet access for downloading Hugging Face models (unless all required models are already cached)
+
+Clone the repository:
 
 ```bash
 git clone https://github.com/stagesoflife1903-cmd/textproject.git
 cd textproject
 ```
 
-To update an existing local repository:
+Create and activate a virtual environment.
 
-```bash
-git pull origin main
-```
-
-## 4. Create a Virtual Environment
+**Windows — Git Bash**
 
 ```bash
 python -m venv .venv
-```
-
-Activate on Windows Git Bash:
-
-```bash
 source .venv/Scripts/activate
 ```
 
-Activate on PowerShell:
+**Windows — PowerShell**
 
 ```powershell
+python -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-## 5. Install Dependencies
+Install dependencies:
 
 ```bash
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 ```
 
-## 6. Prepare the Datasets
+## Hugging Face access
 
-Required input files:
+The scripts use models hosted on Hugging Face. Most public model downloads do not require a token. Configure a read token only if Hugging Face reports that authentication or access approval is required.
 
-| File | Purpose |
-|---|---|
-| `youtube_comments.csv` | YouTube comments for analysis and translation |
-| `cyberbullying.csv` | Cyberbullying analysis dataset |
-| `flores101_dataset.tar.gz` | FLORES-101 language validation archive |
-
-Place the files in the `data/` directory. If datasets are not included in GitHub, download them from the source provided by the project team.
-
-## 7. Run the Translation Script
-
-Run commands from the project root.
-
-First, validate the required files and Hugging Face access:
-
-```bash
-python src/translation.py --check-only
-```
-
-Then run translation:
-
-```bash
-python src/translation.py
-```
-
-The script uses `facebook/m2m100_418M`. The first run downloads the model from Hugging Face. An internet connection and sufficient disk space are required.
-
-The script generates:
-
-- `youtube_comments_checkpoint.csv`: Translation progress checkpoint.
-- `youtube_comments_translated.csv`: Final translated dataset.
-
-The source CSV must contain `comment_text` and `language` columns.
-
-### Hugging Face Authentication
-
-Only configure a token if the model or download requires authentication.
-
-Git Bash:
+**Git Bash**
 
 ```bash
 export HF_TOKEN="your_read_token"
 ```
 
-PowerShell:
+**PowerShell**
 
 ```powershell
 $env:HF_TOKEN = "your_read_token"
 ```
 
-Never commit tokens or credentials to GitHub.
+Never hard-code a token in source files or commit it to the repository.
 
-## 8. Run the Analysis Notebook
+## Data and Git hygiene
 
-Start Jupyter from the project root:
+Keep the following out of Git unless intentionally publishing a small, permitted sample:
 
-```bash
-jupyter notebook
-```
+- Raw or processed datasets, especially large CSV files.
+- Translation checkpoints and intermediate outputs.
+- Model caches and virtual environments.
+- Logs, temporary files, and manual-review working files.
+- API tokens, credentials, and other secrets.
 
-Open:
+GitHub blocks individual files larger than 100 MB. Use an appropriate external storage location or Git LFS when sharing large files is necessary.
 
-```text
-notebook/text_analysis.ipynb
-```
-
-Alternatively, open the notebook in VS Code and select the `.venv` Python kernel.
-
-If datasets are stored in `data/`, use:
-
-```python
-cyberbullying = pd.read_csv("data/cyberbullying.csv")
-youtube_comments = pd.read_csv("data/youtube_comments.csv")
-```
-
-## 9. Update Data and Push to GitHub
-
-After processing data, inspect changes:
+Check what will be committed:
 
 ```bash
 git status
+git diff --stat
 ```
 
-Stage the files you want to share:
+Stage only the files that should be version-controlled:
 
 ```bash
-git add README.md src/ notebook/
-git add data/youtube_comments_translated.csv
-```
-
-If you also want to share an updated source dataset:
-
-```bash
-git add data/youtube_comments.csv
-```
-
-Commit and push:
-
-```bash
-git commit -m "Update translated dataset and analysis"
+git add README.md src/ notebook/ requirements.txt
+git commit -m "Update project documentation"
 git pull --rebase origin main
 git push origin main
 ```
 
-Verify the updated files on GitHub.
+## Notes
 
-### Important: Large Datasets
-
-GitHub blocks individual files larger than 100 MB. Use Git LFS or an approved external storage service for large datasets.
-
-Do not upload:
-- Virtual environments (`.venv/`, `venv/`)
-- Model cache folders
-- API tokens or credentials
-- Temporary files
-
-## 10. Daily Team Workflow
-
-When starting work:
-
-```bash
-git pull origin main
-```
-
-Activate the environment:
-
-```bash
-source .venv/Scripts/activate
-```
-
-Run the Python script or notebook.
-
-When finished:
-
-```bash
-git status
-git add <files-you-want-to-share>
-git commit -m "Describe your changes"
-git pull --rebase origin main
-git push origin main
-```
-
-Resolve any merge conflicts before pushing.
+- Run commands from the repository root unless stated otherwise.
+- Preserve the original `youtube_comments.csv`; it is the source of truth for row order and metadata.
+- Keep checkpoint files until the corresponding processing stage has completed and its output has been validated.
+- The second pass is a refinement step, not a guarantee that every comment is perfectly translated. Review ambiguous, romanized, code-switched, or low-confidence text before using the data for downstream modeling.
