@@ -252,5 +252,5 @@ git push origin main
 - Run project commands from the repository root.
 - Keep `data,/youtube_comments.csv` unchanged as the original source dataset.
 - Retain checkpoints until the corresponding stage has completed and its output has been validated.
-                              (The project is conducted on Python v3.14.7)
 - A completed model translation is not necessarily a perfect translation. Review ambiguous, romanized, code-switched, or otherwise uncertain comments before downstream analysis.
+                                                                                         (The project is conducted on Python v3.14.7)
