@@ -27,6 +27,8 @@ import argparse
 from collections import Counter
 from difflib import SequenceMatcher
 import gc
+import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -248,6 +250,14 @@ WORD_TOKEN_RE = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*", re.UNICODE)
 MAX_CHUNK_CHARS = 240
 
 logger = logging.getLogger("translation_second")
+LID_CACHE_VERSION = 2
+LID_FINGERPRINT_COLUMNS = [
+    "comment_id",
+    "comment_text",
+    "language",
+    "translated_comment",
+    "translation_status",
+]
 
 
 def configure_logging(log_path: Path) -> None:
@@ -267,6 +277,55 @@ def atomic_write_csv(dataframe: pd.DataFrame, target_path: Path) -> None:
     temp_path = target_path.with_name(target_path.name + ".tmp")
     dataframe.to_csv(temp_path, index=False, encoding="utf-8-sig")
     os.replace(temp_path, target_path)
+
+
+def atomic_write_json(payload: dict, target_path: Path) -> None:
+    """Write small checkpoint metadata atomically."""
+    temp_path = target_path.with_name(target_path.name + ".tmp")
+    temp_path.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
+    os.replace(temp_path, target_path)
+
+
+def input_fingerprint(comments: pd.DataFrame) -> dict[str, object]:
+    """Fingerprint the fields that affect second-pass detection decisions."""
+    missing = set(LID_FINGERPRINT_COLUMNS).difference(comments.columns)
+    if missing:
+        raise ValueError(f"Cannot fingerprint input; missing columns: {sorted(missing)}")
+
+    normalized = comments.loc[:, LID_FINGERPRINT_COLUMNS].copy()
+    for column in LID_FINGERPRINT_COLUMNS:
+        normalized[column] = normalized[column].astype("string").fillna("<NA>")
+    row_hashes = pd.util.hash_pandas_object(normalized, index=True).to_numpy()
+    digest = hashlib.sha256(row_hashes.tobytes()).hexdigest()
+    return {
+        "cache_version": LID_CACHE_VERSION,
+        "row_count": len(comments),
+        "input_hash": digest,
+    }
+
+
+def load_current_lid_cache(
+    lid_checkpoint_path: Path,
+    lid_manifest_path: Path,
+    fingerprint: dict[str, object],
+) -> pd.DataFrame | None:
+    """Load LID results only when they were generated from this exact input."""
+    if not lid_checkpoint_path.is_file() or not lid_manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(lid_manifest_path.read_text(encoding="utf-8"))
+        cached = pd.read_csv(lid_checkpoint_path, low_memory=False)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        print(f"Ignoring unreadable LID cache: {error}")
+        return None
+
+    required = {"source_row_index", "detection_category", "detected_source_lang", "engine"}
+    if manifest != fingerprint or not required.issubset(cached.columns):
+        print("Existing LID cache does not match the current first-pass input; rescanning.")
+        return None
+
+    print(f"Loaded current LID detection cache: {lid_checkpoint_path} ({len(cached)} rows)")
+    return cached
 
 
 def release_model(*objects) -> None:
@@ -721,16 +780,18 @@ def detect_target_rows(
     comments: pd.DataFrame,
     device: torch.device,
     lid_checkpoint_path: Path,
+    lid_manifest_path: Path,
     local_only: bool = False,
 ) -> pd.DataFrame:
     """Detect all rows matching the three second-translation categories."""
-    if lid_checkpoint_path.is_file():
-        cached = pd.read_csv(lid_checkpoint_path, low_memory=False)
-        if {"source_row_index", "detection_category", "detected_source_lang", "engine"} <= set(
-            cached.columns
-        ):
-            print(f"Loaded existing LID detection checkpoint: {lid_checkpoint_path} ({len(cached)} rows)")
-            return cached
+    fingerprint = input_fingerprint(comments)
+    cached = load_current_lid_cache(
+        lid_checkpoint_path,
+        lid_manifest_path,
+        fingerprint,
+    )
+    if cached is not None:
+        return cached
 
     src_clean = [clean_for_lid(val) for val in comments["comment_text"].tolist()]
     mt_clean = [clean_for_lid(val) for val in comments["translated_comment"].tolist()]
@@ -853,6 +914,7 @@ def detect_target_rows(
         merged[col] = detected_df[col].to_numpy()
 
     atomic_write_csv(merged, lid_checkpoint_path)
+    atomic_write_json(fingerprint, lid_manifest_path)
     print(f"Saved LID detection checkpoint: {lid_checkpoint_path} ({len(merged)} detected rows)")
     return merged
 
@@ -1004,6 +1066,27 @@ def resolve_nllb_code(detected_lang: str, vocab: dict[str, int]) -> str:
     return nllb_code if nllb_code in vocab else "hin_Deva"
 
 
+def second_translation_resume_keys(dataframe: pd.DataFrame) -> pd.Series:
+    """Key second-pass rows by source index and the first-pass values they use."""
+    columns = [
+        "source_row_index",
+        "comment_id",
+        "comment_text",
+        "translated_comment",
+        "translation_status",
+    ]
+    missing = set(columns).difference(dataframe.columns)
+    if missing:
+        raise ValueError(
+            "Cannot resume second-pass checkpoint; missing columns: "
+            f"{sorted(missing)}"
+        )
+    normalized = dataframe.loc[:, columns].copy()
+    for column in columns:
+        normalized[column] = normalized[column].astype("string").fillna("<NA>")
+    return pd.util.hash_pandas_object(normalized, index=False).astype("string")
+
+
 def run_second_translation(
     detected_df: pd.DataFrame,
     checkpoint_path: Path,
@@ -1026,14 +1109,21 @@ def run_second_translation(
             prev.columns
         ):
             done_mask = prev["second_translation_status"].isin(["completed", "already_english"])
-            done_map = prev.loc[done_mask].set_index("source_row_index")
-            matched = result["source_row_index"].isin(done_map.index)
+            previous_done = prev.loc[done_mask].copy()
+            previous_done["_resume_key"] = second_translation_resume_keys(previous_done)
+            if previous_done["_resume_key"].duplicated().any():
+                raise ValueError("Second-pass checkpoint has duplicate resume keys.")
+
+            result["_resume_key"] = second_translation_resume_keys(result)
+            done_map = previous_done.set_index("_resume_key")
+            matched = result["_resume_key"].isin(done_map.index)
             for col in ["translation_model", "second_translated_comment", "second_translation_status"]:
                 if col in done_map.columns:
                     result.loc[matched, col] = (
-                        result.loc[matched, "source_row_index"].map(done_map[col]).fillna("").to_numpy()
+                        result.loc[matched, "_resume_key"].map(done_map[col]).fillna("").to_numpy()
                     )
             print(f"Resumed {int(matched.sum())} completed rows from {checkpoint_path}")
+            result.drop(columns="_resume_key", inplace=True)
 
     # 1. Pure-English unsupported rows recovered without MT distortion
     passthrough_mask = (result["engine"] == "passthrough_english") & (
@@ -1281,6 +1371,7 @@ def main() -> None:
     output_dir = input_path.parent
     suffix = f"_sample{args.sample_size}" if args.sample_size else ""
     lid_checkpoint_path = output_dir / f"second_translation_lid_checkpoint{suffix}.csv"
+    lid_manifest_path = output_dir / f"second_translation_lid_checkpoint{suffix}.json"
     checkpoint_path = output_dir / f"second_translation_checkpoint{suffix}.csv"
     output_path = output_dir / (
         f"second_translation{suffix}.csv" if args.sample_size else "second_translation.csv"
@@ -1318,6 +1409,7 @@ def main() -> None:
         comments,
         device=device,
         lid_checkpoint_path=lid_checkpoint_path,
+        lid_manifest_path=lid_manifest_path,
         local_only=args.local_files_only,
     )
     print("\nDetected rows by category:")
