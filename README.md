@@ -1,6 +1,6 @@
 # Multilingual YouTube Comment Analysis
 
-A Python project for exploring multilingual YouTube comments and preparing English-translated text for downstream sentiment, toxicity, and spam analysis. The repository contains the original datasets, translation checkpoints and outputs, language-detection/refinement scripts, a merge utility, and an exploratory notebook.
+A Python project for exploring multilingual YouTube comments and preparing English-translated text for downstream sentiment, toxicity, and spam analysis. The repository contains the original datasets, translation checkpoints and outputs, language-detection/refinement scripts, a merge utility, and an exploratory notebook.  (The project is conducted on Python v3.14.7)
 
 ## Repository structure
 
@@ -253,4 +253,4 @@ git push origin main
 - Keep `data,/youtube_comments.csv` unchanged as the original source dataset.
 - Retain checkpoints until the corresponding stage has completed and its output has been validated.
 - A completed model translation is not necessarily a perfect translation. Review ambiguous, romanized, code-switched, or otherwise uncertain comments before downstream analysis.
-                                                                                         (The project is conducted on Python v3.14.7)
+                                                                                        
