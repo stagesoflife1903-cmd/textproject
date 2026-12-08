@@ -3,8 +3,8 @@
 Input and output: ``data,/last_result/youtube_finished.csv``
 Checkpoint: ``data,/processed/video_title_checkpoint.csv``
 
-The original ``video_title`` column is preserved. Results are written to
-``video_title_translated`` and related metadata columns in the output CSV.
+The output keeps the original column order, but replaces ``video_title`` with
+``video_title_translated``. Translation metadata remains in the checkpoint.
 """
 
 from __future__ import annotations
@@ -268,15 +268,20 @@ def translate_titles(
 
 
 def apply_title_translations(source: pd.DataFrame, titles: pd.DataFrame) -> pd.DataFrame:
-    """Add title translations back to every comment row without changing source columns."""
-    output = source.copy()
-    mapping = titles.set_index("video_title")[TITLE_RESULT_COLUMNS]
-    source_titles = output["video_title"].astype("string").str.strip()
-    for column in TITLE_RESULT_COLUMNS:
-        output[column] = source_titles.map(mapping[column])
-    output["video_title_translation_status"] = output[
-        "video_title_translation_status"
-    ].fillna("no_title")
+    """Replace source titles with translations while preserving the source schema."""
+    source_titles = source["video_title"].astype("string").str.strip()
+    title_mapping = titles.set_index("video_title")["video_title_translated"]
+    translated_titles = source_titles.map(title_mapping)
+
+    # The translated output has the same columns/order as youtube_finished,
+    # except that video_title is renamed to video_title_translated. Metadata is
+    # intentionally retained only in the checkpoint, not the final dataset.
+    source_columns = [
+        column for column in source.columns if column not in TITLE_RESULT_COLUMNS
+    ]
+    title_position = source_columns.index("video_title")
+    output = source.loc[:, source_columns].drop(columns="video_title")
+    output.insert(title_position, "video_title_translated", translated_titles)
     return output
 
 
@@ -304,7 +309,24 @@ def main() -> None:
 
     source = pd.read_csv(input_path, low_memory=False)
     if "video_title" not in source.columns:
-        raise ValueError(f"{input_path} is missing the 'video_title' column.")
+        if "video_title_translated" not in source.columns:
+            raise ValueError(
+                f"{input_path} is missing 'video_title' and 'video_title_translated'."
+            )
+        # The file was already finalized by this script. Remove any leftover
+        # metadata from an earlier version without reloading translation models.
+        output = source.drop(
+            columns=[
+                "video_title_translation_status",
+                "video_title_source_lang",
+                "video_title_translation_model",
+            ],
+            errors="ignore",
+        )
+        if not args.check_only:
+            atomic_write_csv(output, input_path)
+            print(f"Output is already finalized: {input_path}")
+        return
     print(f"Loaded {len(source)} comment rows from {input_path}.")
     if args.check_only:
         print(f"Found {source['video_title'].nunique(dropna=True)} unique non-null video titles.")
