@@ -1,158 +1,257 @@
-# GUIDELINE: SETUP HUGGING FACE TOKEN & RUN TRANSLATION.PY
+# Hugging Face Setup and Translation Pipeline Guide
 
-## 1. Mục đích
+This document explains how to configure Hugging Face access, prepare the Python environment, and run the translation scripts in this repository.
 
-Tài liệu hướng dẫn các thành viên thiết lập Hugging Face Access Token và chạy file `translation.py` có sẵn trong dự án.
+The project uses public Hugging Face models. **A Hugging Face access token is usually not required** to download public models. Create and configure a token only when authentication is requested or a model requires permission.
 
-Mục tiêu:
-- Xác thực tài khoản Hugging Face.
-- Thiết lập môi trường Python.
-- Cài đặt các thư viện cần thiết.
-- Chạy chương trình dịch dữ liệu bằng file `translation.py`.
+## 1. Project files and data layout
 
-**Lưu ý:** Không tự ý chỉnh sửa logic trong `translation.py` nếu chưa được yêu cầu.
+The repository uses a directory named `data,` (including the comma). It does not contain a `data/` directory.
 
-## 2. Chuẩn bị
+Relevant files currently tracked on GitHub:
 
-Trước khi thực hiện, cần có:
+```text
+textproject/
+├── data,/
+│   ├── cyberbullying.csv
+│   ├── youtube_comments.csv
+│   ├── last_result/
+│   │   └── youtube_finished.csv
+│   └── processed/
+│       ├── flores101_dataset.tar.gz
+│       ├── second_translation.csv
+│       ├── second_translation_checkpoint.csv
+│       ├── second_translation_errors.log
+│       ├── second_translation_lid_checkpoint.csv
+│       ├── second_translation_lid_checkpoint.json
+│       ├── youtube_comments_checkpoint.csv
+│       └── youtube_comments_translated.csv
+├── src/
+│   ├── merge.py
+│   ├── translation.py
+│   └── translation_second.py
+├── requirements.txt
+└── huggingface.md
+```
 
-- Python đã được cài đặt.
-- VS Code hoặc một IDE hỗ trợ Python.
-- Source code của dự án.
-- File `translation.py`.
-- File `requirements.txt` (nếu dự án đã cung cấp).
+## 2. Prerequisites
 
-## 3. Tạo Hugging Face Access Token
+- Git
+- Python compatible with the packages pinned in `requirements.txt`
+- VS Code or another Python IDE
+- Internet access for downloading Hugging Face models (unless the models are already cached locally)
 
-**Bước 1:** Truy cập:
+Clone the repository and open its root directory:
 
-https://huggingface.co/settings/tokens
+```bash
+git clone https://github.com/stagesoflife1903-cmd/textproject.git
+cd textproject
+```
 
-**Bước 2:** Đăng nhập tài khoản Hugging Face.
+## 3. Create the Python environment
 
-**Bước 3:** Chọn Create new token.
+Create a virtual environment from the repository root:
 
-**Bước 4:** Thiết lập:
-- Token name: `translation-project`.
-- Token type/permission: Read.
+```bash
+python -m venv .venv
+```
 
-**Bước 5:** Nhấn Create token và copy token vừa tạo.
+Activate it using the command for your terminal.
 
-Lưu ý:
-- Mỗi thành viên tự tạo token bằng tài khoản cá nhân.
-- Không sử dụng chung token.
-- Không chia sẻ token cho người khác.
-- Nếu mất token, tạo token mới.
+**Windows — Git Bash**
 
-## 4. Thiết lập môi trường Python
+```bash
+source .venv/Scripts/activate
+```
 
-Mở thư mục dự án bằng VS Code.
-
-Mở Terminal và kiểm tra Python:
+**Windows — PowerShell**
 
 ```powershell
+.venv\Scripts\Activate.ps1
+```
+
+**macOS / Linux**
+
+```bash
+source .venv/bin/activate
+```
+
+Install the project dependencies:
+
+```bash
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Check that Python and pip point to the active environment:
+
+```bash
 python --version
+python -m pip --version
 ```
 
-### 4.1. Tạo virtual environment (nếu chưa có)
+## 4. Configure Hugging Face authentication (only if needed)
 
-```powershell
-python -m venv venv
-```
+### 4.1. Create a read token
 
-### 4.2. Activate virtual environment
+1. Open the [Hugging Face token settings](https://huggingface.co/settings/tokens).
+2. Sign in to your Hugging Face account.
+3. Create a token with **Read** permission.
+4. Copy the token and store it securely.
 
-Windows PowerShell:
+Do not commit the token, paste it into source code, or share it publicly.
 
-```powershell
-.\venv\Scripts\Activate.ps1
-```
+### 4.2. Sign in with the Hugging Face CLI
 
-Nếu activate thành công, Terminal sẽ hiển thị `(venv)` ở đầu dòng lệnh.
+With the virtual environment activated, run:
 
-### 4.3. Cài đặt dependencies
-
-Nếu dự án có file `requirements.txt`:
-
-```powershell
-pip install -r requirements.txt
-```
-
-Nếu chưa có file requirements, cần cài đặt các thư viện theo danh sách dependencies được cung cấp riêng cho dự án.
-
-## 5. Đăng nhập Hugging Face
-
-Trong Terminal (đảm bảo đã activate `venv`), chạy:
-
-```powershell
+```bash
 hf auth login
 ```
 
-Dán Access Token đã tạo ở bước 3 khi được yêu cầu.
+Paste the token when prompted. Verify the login:
 
-Sau đó kiểm tra:
-
-```powershell
+```bash
 hf auth whoami
 ```
 
-Nếu hiển thị username Hugging Face, xác thực thành công.
+If the `hf` command is unavailable, confirm that `huggingface_hub` is installed in the active environment. You can also configure the token through the `HF_TOKEN` environment variable instead.
 
-Lưu ý: Không dán token trực tiếp vào file `translation.py`.
+**Git Bash**
 
-## 6. Kiểm tra cấu trúc thư mục
-
-Đảm bảo các file cần thiết nằm đúng vị trí theo cấu trúc dự án.
-
-Ví dụ:
-
-```text
-translation-project/
-│
-├── data/
-│   └── input.csv
-│
-├── output/
-│
-├── translation.py
-├── requirements.txt
-├── README.md
-└── .gitignore
+```bash
+export HF_TOKEN="your_read_token"
 ```
 
-Tên và vị trí file dữ liệu cần được đối chiếu với cấu hình thực tế trong `translation.py`.
-
-## 7. Chạy chương trình translation.py
-
-Sau khi hoàn tất các bước trên:
-
-**Bước 1:** Kiểm tra đang ở đúng thư mục dự án.
-
-**Bước 2:** Kiểm tra virtual environment đã được activate.
-
-**Bước 3:** Chạy chương trình:
+**PowerShell**
 
 ```powershell
-python translation.py
+$env:HF_TOKEN = "your_read_token"
 ```
 
-**Bước 4:** Theo dõi Terminal để kiểm tra tiến trình dịch.
+The first-pass script checks the `HF_TOKEN` environment variable and then the token saved by the Hugging Face CLI. If neither exists, it can still access public models that do not require authentication.
 
-Không đóng Terminal hoặc tắt chương trình khi pipeline vẫn đang chạy.
+## 5. Translation scripts
 
-Nếu chương trình có hỗ trợ checkpoint, cần giữ nguyên các file checkpoint để có thể tiếp tục xử lý khi bị gián đoạn.
+Run all commands from the repository root.
 
-## 8. Troubleshooting
+### 5.1. First pass — M2M100
 
-| Lỗi | Hướng xử lý |
+The first-pass script is `src/translation.py`. It uses `facebook/m2m100_418M` to translate comments into English and saves resumable progress.
+
+Run the preflight check first:
+
+```bash
+python src/translation.py --check-only
+```
+
+The preflight checks the input files and Hugging Face model access without downloading the translation model or changing CSV files.
+
+Start translation:
+
+```bash
+python src/translation.py
+```
+
+Expected output filenames:
+
+- `youtube_comments_checkpoint.csv`
+- `youtube_comments_translated.csv`
+
+The script uses the original `youtube_comments.csv` as its source. Keep that source file unchanged while a translation run is in progress.
+
+### 5.2. Second pass — language identification and refinement
+
+The second-pass script is `src/translation_second.py`. It identifies comments that may still contain untranslated, romanized, or mixed-language text. The pipeline uses MixLID and Indic Chat language-identification models, with Indic Chat MT and a configurable non-Indic translation backend. NLLB-200 is the default non-Indic backend; M2M100 can also be selected.
+
+Check the required files and local model availability:
+
+```bash
+python src/translation_second.py --check-only
+```
+
+Optionally run detection on a small sample:
+
+```bash
+python src/translation_second.py --detect-only --sample-size 200
+```
+
+Run the second pass:
+
+```bash
+python src/translation_second.py
+```
+
+Useful options include:
+
+- `--sample-size N` — limit a test run to the first N rows.
+- `--batch-size N` — set the generation batch size.
+- `--num-beams N` — set the decoding beam count.
+- `--non-indic-backend nllb|m2m100` — choose the non-Indic translation model.
+- `--local-files-only` — use only model files already present in the local Hugging Face cache.
+
+Keep checkpoint and manifest files until the second pass has completed and its output has been validated.
+
+### 5.3. Merge the translation passes
+
+The merge script is `src/merge.py`. It validates row alignment and combines the original data, first-pass translations, and second-pass results.
+
+Check the merge inputs:
+
+```bash
+python src/merge.py --check-only
+```
+
+Create the merged output:
+
+```bash
+python src/merge.py
+```
+
+The default output filename is `youtube_finished.csv`. You can specify another filename:
+
+```bash
+python src/merge.py --output my_finished_dataset.csv
+```
+
+## 6. Important data-path note
+
+The current helper function in `src/translation.py` searches for input files only in these locations:
+
+- `data/<filename>`
+- `data,/<filename>`
+
+It does **not** search recursively and does not look inside `data,/processed/` or `data,/last_result/`.
+
+This matters because the repository currently stores:
+
+- `youtube_comments.csv` directly in `data,/`.
+- `flores101_dataset.tar.gz` in `data,/processed/`.
+- Existing translation checkpoints and outputs in `data,/processed/`.
+
+Therefore, the current first-pass preflight will not find the FLORES archive at its tracked nested location unless the file lookup is updated or the archive is made available at a location the helper searches. The second-pass and merge scripts also rely on the same file-discovery helper for their inputs.
+
+**The repository's actual folder structure and the scripts' current file lookup behavior are not fully aligned.** Do not assume that the commands will run successfully against the nested `processed/` layout without resolving these paths first. Do not overwrite or delete existing checkpoints when reorganizing files.
+
+## 7. Troubleshooting
+
+| Error or symptom | What to check |
 |---|---|
-| `hf is not recognized` | Kiểm tra cài đặt `huggingface_hub` trong venv |
-| `401 Unauthorized` | Kiểm tra lại Access Token |
-| `403 Forbidden` | Kiểm tra quyền truy cập model |
-| `ModuleNotFoundError` | Cài lại dependencies trong đúng venv |
-| `FileNotFoundError` | Kiểm tra đường dẫn dataset |
-| `CUDA out of memory` | Kiểm tra cấu hình thiết bị và phương thức chạy model |
-| Translation bị gián đoạn | Kiểm tra checkpoint và cơ chế resume của script |
+| `hf: command not found` or `hf is not recognized` | Activate the project virtual environment and verify that `huggingface_hub` is installed. |
+| `401 Unauthorized` | Check the token and confirm that it has Read permission. |
+| `403 Forbidden` | Check whether the model is gated and whether your account has accepted its access conditions. |
+| `ModuleNotFoundError` | Install `requirements.txt` in the active virtual environment. |
+| `FileNotFoundError` | Check the exact filename and the script's supported input paths, especially the `data,/` versus `data,/processed/` distinction. |
+| Model download fails | Check internet access, Hugging Face availability, local disk space, and authentication requirements. |
+| Translation is interrupted | Keep the checkpoint files and rerun the relevant script if its resume mechanism supports the existing checkpoint. |
+| CUDA is unavailable | The first-pass script selects CUDA when available and otherwise runs on CPU; CPU translation may be slower. |
 
+## 8. Security and project hygiene
 
-**Sau khi hoàn thành checklist, thành viên có thể chạy `translation.py` để thực hiện quá trình dịch dữ liệu.**
+- Never hard-code Hugging Face tokens in Python files or notebooks.
+- Never commit `.env` files, credentials, or private access tokens.
+- Keep the original dataset and checkpoints until the final merged output has been checked.
+- Avoid committing large generated datasets and model caches unless they are intentionally part of the project.
+- Do not delete or replace a checkpoint before confirming that the corresponding processing stage is complete.
+
+For general project structure and workflow details, see [README.md](README.md).
